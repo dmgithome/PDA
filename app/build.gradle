@@ -28,8 +28,10 @@ android {
         applicationId "com.pda.hcw"
         minSdk 28
         targetSdk 34
-        versionCode (System.getenv('APP_VERSION_CODE') ?: '1').toInteger()
-        versionName (System.getenv('APP_VERSION_NAME') ?: '1.0')
+        def resolvedVersionCode = (System.getenv('APP_VERSION_CODE') ?: '1').toInteger()
+        def resolvedVersionName = System.getenv('APP_VERSION_NAME') ?: '1.0'
+        versionCode resolvedVersionCode
+        versionName resolvedVersionName
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
