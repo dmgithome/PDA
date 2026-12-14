@@ -1,0 +1,206 @@
+name: Build PDA APK
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: '版本号 versionName（留空默认 1.0.<run_number> 或 tag）'
+        required: false
+        default: ''
+      version_code:
+        description: '递增整数 versionCode（留空默认 100 + run_number）'
+        required: false
+        default: ''
+      build_type:
+        description: '构建类型'
+        type: choice
+        required: false
+        default: 'release'
+        options:
+          - release
+          - debug
+          - both
+      force_update:
+        description: '是否标记为强制更新'
+        type: boolean
+        required: false
+        default: false
+      notes:
+        description: '更新说明（写入 latest.json）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 34
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve version metadata
+        id: ver
+        shell: bash
+        run: |
+          if [ -n "${{ github.event.inputs.version_name }}" ]; then
+            VER_NAME="${{ github.event.inputs.version_name }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER_NAME="${GITHUB_REF#refs/tags/v}"
+          else
+            VER_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          fi
+
+          if [ -n "${{ github.event.inputs.version_code }}" ]; then
+            VER_CODE="${{ github.event.inputs.version_code }}"
+          else
+            VER_CODE=$((100 + GITHUB_RUN_NUMBER))
+          fi
+
+          echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VER_CODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare Release Keystore (via Secrets)
+        id: sign
+        shell: bash
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_STORE_PASSWORD" ] && [ -n "$RELEASE_KEY_ALIAS" ] && [ -n "$RELEASE_KEY_PASSWORD" ]; then
+            KEYSTORE_PATH="${RUNNER_TEMP}/pda-release.keystore"
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=${KEYSTORE_PATH}" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build APK(s)
+        env:
+          APP_VERSION_NAME: ${{ steps.ver.outputs.version_name }}
+          APP_VERSION_CODE: ${{ steps.ver.outputs.version_code }}
+          RELEASE_STORE_FILE: ${{ steps.sign.outputs.keystore_path }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          BUILD_TYPE="${{ github.event.inputs.build_type || 'release' }}"
+          if [ "$BUILD_TYPE" = "release" ] || [ "$BUILD_TYPE" = "both" ]; then
+            ./gradlew assembleRelease --no-daemon
+          fi
+          if [ "$BUILD_TYPE" = "debug" ] || [ "$BUILD_TYPE" = "both" ] || [ "${{ steps.sign.outputs.signed }}" != "true" ]; then
+            ./gradlew assembleDebug --no-daemon
+          fi
+
+      - name: Package APK & generate intranet latest.json
+        shell: bash
+        env:
+          VER_NAME: ${{ steps.ver.outputs.version_name }}
+          VER_CODE: ${{ steps.ver.outputs.version_code }}
+          SIGNED: ${{ steps.sign.outputs.signed }}
+          FORCE_UPDATE: ${{ github.event.inputs.force_update || 'false' }}
+          NOTES: ${{ github.event.inputs.notes || github.event.head_commit.message }}
+        run: |
+          mkdir -p release-out
+          PRIMARY_APK=""
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            PRIMARY_APK="PDA-${VER_NAME}.apk"
+            cp app/build/outputs/apk/release/app-release.apk "release-out/${PRIMARY_APK}"
+          elif [ -f app/build/outputs/apk/release/app-release-unsigned.apk ]; then
+            cp app/build/outputs/apk/release/app-release-unsigned.apk "release-out/PDA-${VER_NAME}-release-unsigned.apk"
+          fi
+
+          if [ -f app/build/outputs/apk/debug/app-debug.apk ]; then
+            cp app/build/outputs/apk/debug/app-debug.apk "release-out/PDA-${VER_NAME}-debug.apk"
+            if [ -z "$PRIMARY_APK" ]; then
+              PRIMARY_APK="PDA-${VER_NAME}-debug.apk"
+            fi
+          fi
+
+          export PRIMARY_APK
+          python3 - <<'PY'
+          import hashlib, json, os, datetime
+
+          apk_name = os.environ["PRIMARY_APK"]
+          apk_path = os.path.join("release-out", apk_name)
+          with open(apk_path, "rb") as f:
+              data = f.read()
+          sha256 = hashlib.sha256(data).hexdigest()
+
+          manifest = {
+              "app": "pda",
+              "versionCode": int(os.environ["VER_CODE"]),
+              "versionName": os.environ["VER_NAME"],
+              "file": apk_name,
+              "sha256": sha256,
+              "size": len(data),
+              "force": os.environ.get("FORCE_UPDATE", "false").lower() == "true",
+              "notes": os.environ.get("NOTES", "").strip(),
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+          }
+          with open(os.path.join("release-out", "latest.json"), "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+          ls -lh release-out/
+          cat release-out/latest.json
+
+      - name: Upload APK & latest.json artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pda-v${{ steps.ver.outputs.version_name }}-${{ steps.ver.outputs.version_code }}
+          path: release-out/
+          retention-days: 90
+
+      - name: Publish GitHub Release on tag push
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-out/*
+          generate_release_notes: true
+
+      - name: Write summary
+        shell: bash
+        run: |
+          {
+            echo "### PDA 构建完成"
+            echo ""
+            echo "- **versionName**: \`${{ steps.ver.outputs.version_name }}\`"
+            echo "- **versionCode**: \`${{ steps.ver.outputs.version_code }}\`"
+            echo "- **Release 签名**: \`${{ steps.sign.outputs.signed }}\`"
+            echo "- **内网部署目录**: \`/home/hyky/hcw_yao/public/updates/pda/\`（先传 \`.apk\`，再覆盖 \`latest.json\`）"
+            if [ "${{ steps.sign.outputs.signed }}" != "true" ]; then
+              echo ""
+              echo "> 未配置签名 Secrets，\`latest.json\` 暂指向 Debug 包。请在仓库 Settings → Secrets and variables → Actions 中配置：\`RELEASE_KEYSTORE_BASE64\`、\`RELEASE_STORE_PASSWORD\`、\`RELEASE_KEY_ALIAS\`、\`RELEASE_KEY_PASSWORD\`。"
+            fi
+            echo ""
+            echo '```json'
+            cat release-out/latest.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

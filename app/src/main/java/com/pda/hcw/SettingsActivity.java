@@ -40,6 +40,9 @@ public class SettingsActivity extends BaseActivity {
     private TextInputEditText sdcodeInput;
     private TextInputEditText apiUrlInput;
     private TextView networkStatusText;
+    private TextView appVersionText;
+    private TextView updateStatusText;
+    private Button checkUpdateButton;
     // RFID UI
     private Spinner rfidPowerSpinner;
     private Spinner rfidRegionSpinner;
@@ -151,6 +154,9 @@ public class SettingsActivity extends BaseActivity {
             sdcodeInput = findViewById(R.id.sdcode_input);
             apiUrlInput = findViewById(R.id.api_url_input);
             networkStatusText = findViewById(R.id.network_status_text);
+            appVersionText = findViewById(R.id.app_version_text);
+            updateStatusText = findViewById(R.id.update_status_text);
+            checkUpdateButton = findViewById(R.id.check_update_button);
             userInfoText = findViewById(R.id.user_info_text);
             clearRecordsButton = findViewById(R.id.clear_records_button);
 
@@ -308,6 +314,18 @@ public class SettingsActivity extends BaseActivity {
         
         // 加载网络配置
         loadNetworkSettings();
+        // 展示当前应用版本与内网更新地址
+        AppUpdateManager updateMgr = AppUpdateManager.getInstance(this);
+        if (appVersionText != null) {
+            appVersionText.setText("当前版本: v" + updateMgr.getCurrentVersionName()
+                    + " (code " + updateMgr.getCurrentVersionCode() + ")");
+        }
+        if (updateStatusText != null) {
+            String manifestUrl = updateMgr.getManifestUrl();
+            updateStatusText.setText(manifestUrl != null
+                    ? "更新源: " + manifestUrl
+                    : "未配置有效 API 服务器地址");
+        }
     }
     
     private void loadNetworkSettings() {
@@ -356,6 +374,13 @@ public class SettingsActivity extends BaseActivity {
             // 清空记录按钮
             if (clearRecordsButton != null) {
                 clearRecordsButton.setOnClickListener(v -> confirmAndClearAllRecords());
+            }
+
+            // 检查内网更新按钮
+            if (checkUpdateButton != null) {
+                checkUpdateButton.setOnClickListener(v -> {
+                    AppUpdateManager.getInstance(this).checkAndPrompt(this, false, updateStatusText);
+                });
             }
             
             Log.d(TAG, "事件监听器设置成功");
@@ -768,6 +793,12 @@ public class SettingsActivity extends BaseActivity {
      * @param timeoutMs 超时时间（毫秒）
      * @return 显示文本
      */
+    @Override
+    protected void onResume() {
+        super.onResume();
+        AppUpdateManager.getInstance(this).resumePendingInstallIfPermitted(this);
+    }
+
     public static String getTimeoutDisplayText(long timeoutMs) {
         if (timeoutMs == -1) {
             return "永不超时";

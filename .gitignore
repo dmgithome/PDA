@@ -27,6 +27,7 @@ Thumbs.db
 *.keystore
 *.jks
 key.properties
+signing.properties
 
 # Project-local data
 /checkout_records.db
