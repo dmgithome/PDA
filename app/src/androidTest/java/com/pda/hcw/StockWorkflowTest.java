@@ -183,6 +183,14 @@ public class StockWorkflowTest {
                 } while (nest > 0);
                 data = new JSONObject(body.toString());
             }
+            // 模拟只接受新协议的服务端，防止回归到可重复入账的旧地址。
+            if (mode.equals("legacyServer")) {
+                posted.set(data);
+                if (!path.endsWith("/v2")) failures.incrementAndGet();
+                conn.getOutputStream().write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                return;
+            }
+            if (data.has("request_id") && !path.endsWith("/v2")) return;
             JSONObject response;
             if (path.contains("submit_from_pda") || path.contains("hasOrderInbound")) {
                 posted.set(data);
@@ -478,6 +486,37 @@ public class StockWorkflowTest {
                                                         .containsKey(order.code)));
                         return done.get();
                     });
+        }
+    }
+
+    @Test
+    public void noFallbackToOldWriteEndpoint() throws Exception {
+        mode = "legacyServer";
+        String url = NetworkConfig.getInstance(ctx).getFullUrl(ApiEndpoint.CREATE_TAKE_RETURN_LOG);
+        try {
+            ConsumableApiService.getInstance(ctx).submitWithReceipt(url, new JSONObject().put("request_id", "test"));
+            fail("必须拒绝无 v2 回执的服务器");
+        } catch (ProtocolException expected) {
+            assertEquals("test", posted.get().getString("request_id"));
+            assertEquals(0, failures.get());
+        }
+    }
+
+    @Test
+    public void legacyJournalIsNotAutomaticallyReplayed() throws Exception {
+        String url = NetworkConfig.getInstance(ctx).getFullUrl(ApiEndpoint.TRANSFER_SUBMIT_FROM_PDA);
+        String key = android.net.Uri.encode(url) + "/17/transfer/batch";
+        android.content.SharedPreferences journal = ctx.getSharedPreferences("stock_submissions_v1", 0);
+        String saved = new JSONObject().put("slot", "batch").put("display", new JSONObject())
+                .put("body", new JSONObject().put("request_id", "old").put("rfid_list", new JSONArray().put(A))).toString();
+        journal.edit().putString(key, saved).commit();
+        try (ActivityScenario<ConsumableTransferActivity> screen =
+                ActivityScenario.launch(ConsumableTransferActivity.class)) {
+            screen.onActivity(a -> assertTrue((boolean) get(get(a, "submissions"), "reviewingLegacy")));
+            assertTrue(sent.getCount() == 1);
+            assertEquals(saved, journal.getString(key, null));
+        } finally {
+            journal.edit().remove(key).commit();
         }
     }
 

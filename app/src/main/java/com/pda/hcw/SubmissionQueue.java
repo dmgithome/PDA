@@ -26,20 +26,27 @@ final class SubmissionQueue implements DefaultLifecycleObserver {
                 throws Exception;
 
         void showMessage(String message);
+
+        default void onArchived(String slot) {}
     }
 
     private static final ExecutorService NETWORK = Executors.newFixedThreadPool(3);
     private final Handler main = new Handler(Looper.getMainLooper());
     private final SharedPreferences journal;
     private final Context context;
+    private final BaseActivity activity;
     private final ApiEndpoint endpoint;
     private final String mode;
     private final Listener listener;
     private final Set<String> sending = new HashSet<>();
+    private final Set<String> paused = new HashSet<>();
     private boolean visible;
-    private final Runnable retry = this::resumePending;
+    private boolean reviewingLegacy;
+    private final Set<String> legacyQueue = new java.util.LinkedHashSet<>();
+    private final Runnable retry = () -> resumePending(false);
 
     SubmissionQueue(BaseActivity activity, ApiEndpoint endpoint, String mode, Listener listener) {
+        this.activity = activity;
         this.context = activity.getApplicationContext();
         this.endpoint = endpoint;
         this.mode = mode;
@@ -75,7 +82,7 @@ final class SubmissionQueue implements DefaultLifecycleObserver {
         }
         body.put("request_id", UUID.randomUUID().toString());
         JSONObject request =
-                new JSONObject().put("slot", slot).put("body", body).put("display", display);
+                new JSONObject().put("protocol", 2).put("slot", slot).put("body", body).put("display", display);
         if (!journal.edit().putString(key, request.toString()).commit()) {
             throw new IllegalStateException("本机保存提交清单失败");
         }
@@ -95,11 +102,64 @@ final class SubmissionQueue implements DefaultLifecycleObserver {
     }
 
     void resumePending() {
+        resumePending(true);
+    }
+
+    private void resumePending(boolean explicit) {
         String owner = prefix();
         if (!visible || owner == null) return;
         for (String key : new ArrayList<>(journal.getAll().keySet())) {
-            if (key.startsWith(owner)) dispatch(key);
+            if (key.startsWith(owner) && (explicit || !paused.contains(key))) dispatch(key);
         }
+    }
+
+    // 旧服务器可能已经写入业务单据却没有保存 request_id。升级后不得自动重放这类请求。
+    private void reviewLegacy(String owner, String key, String saved, JSONObject entry) throws JSONException {
+        paused.add(key);
+        if (activity.isFinishing() || activity.isDestroyed()) return;
+        if (reviewingLegacy) {
+            legacyQueue.add(key);
+            return;
+        }
+        legacyQueue.remove(key);
+        JSONObject body = entry.getJSONObject("body");
+        ArrayList<String> tags = new ArrayList<>();
+        for (String field : new String[]{"items", "rfid_list", "takeList", "returnList"}) {
+            org.json.JSONArray rows = body.optJSONArray(field);
+            if (rows == null) continue;
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject row = rows.optJSONObject(i);
+                tags.add(row == null ? rows.optString(i) : row.optString("rfid"));
+            }
+        }
+        String requestId = body.getString("request_id");
+        String slot = entry.getString("slot");
+        entry.put("protocol", 2);
+        reviewingLegacy = true;
+        new android.app.AlertDialog.Builder(activity)
+                .setTitle("旧版提交待核对")
+                .setMessage("请先核对后台单据和库存。若仅部分入账，请保留并联系管理员，勿整单重发。"
+                        + "\n提交编号 " + requestId + "\n标签 " + android.text.TextUtils.join("、", tags))
+                .setNeutralButton("稍后核对", null)
+                .setPositiveButton("确认未入账，重发", (dialog, which) -> {
+                    if (!visible || !owner.equals(prefix()) || !saved.equals(journal.getString(key, null))) return;
+                    if (journal.edit().putString(key, entry.toString()).commit()) dispatch(key);
+                    else listener.showMessage("无法保存核对结果");
+                })
+                .setNegativeButton("确认已入账，归档", (dialog, which) -> {
+                    if (!visible || !owner.equals(prefix()) || !saved.equals(journal.getString(key, null))) return;
+                    if (journal.edit().putString("archived/" + requestId, saved).remove(key).commit()) {
+                        listener.showMessage("旧提交已在本机归档，未重发");
+                        listener.onArchived(slot);
+                    } else listener.showMessage("本机归档失败");
+                })
+                .setOnDismissListener(dialog -> {
+                    reviewingLegacy = false;
+                    if (!legacyQueue.isEmpty() && owner.equals(prefix()) && !saved.equals(journal.getString(key, null))) {
+                        dispatch(legacyQueue.iterator().next());
+                    }
+                })
+                .show();
     }
 
     private void dispatch(String key) {
@@ -110,20 +170,35 @@ final class SubmissionQueue implements DefaultLifecycleObserver {
             sending.remove(key);
             return;
         }
+        paused.remove(key);
+        final JSONObject entry;
+        try {
+            entry = new JSONObject(saved);
+            if (!entry.has("protocol")) {
+                sending.remove(key);
+                reviewLegacy(owner, key, saved, entry);
+                return;
+            }
+            if (entry.getInt("protocol") != 2) throw new JSONException("未知的提交协议");
+        } catch (JSONException e) {
+            sending.remove(key);
+            paused.add(key);
+            listener.showMessage("本机提交记录无法识别，已暂停重试，请联系管理员");
+            return;
+        }
         final String url = NetworkConfig.getInstance(context).getFullUrl(endpoint);
         NETWORK.execute(
                 () -> {
                     try {
-                        JSONObject entry = new JSONObject(saved);
                         JSONObject body = entry.getJSONObject("body");
                         if (!owner.equals(prefix())) throw new IllegalStateException("登录状态已改变");
                         String response =
                                 ConsumableApiService.getInstance(context)
-                                        .sendHttpRequest(url, "POST", body.toString());
+                                        .submitWithReceipt(url, body);
                         JSONObject receipt = new JSONObject(response);
                         int status = receipt.getInt("status");
                         if (!body.getString("request_id").equals(receipt.optString("request_id"))) {
-                            throw new IllegalStateException("回执编号不匹配");
+                            throw new java.net.ProtocolException("回执编号不匹配，请核对后端版本和库存记录");
                         }
                         boolean businessError =
                                 status >= 400
@@ -150,7 +225,7 @@ final class SubmissionQueue implements DefaultLifecycleObserver {
                                         if (!journal.edit().remove(key).commit())
                                             throw new IllegalStateException("本机回执未保存");
                                     } catch (Exception e) {
-                                        waitForReceipt(e);
+                                        waitForReceipt(key, e);
                                     }
                                 });
                     } catch (Exception e) {
@@ -160,14 +235,20 @@ final class SubmissionQueue implements DefaultLifecycleObserver {
                                     if (visible
                                             && owner.equals(prefix())
                                             && saved.equals(journal.getString(key, null)))
-                                        waitForReceipt(e);
+                                        waitForReceipt(key, e);
                                 });
                     }
                 });
     }
 
-    private void waitForReceipt(Exception error) {
+    private void waitForReceipt(String key, Exception error) {
         android.util.Log.w("SubmissionQueue", "等待确认", error);
+        if (error instanceof java.net.ProtocolException || error instanceof JSONException) {
+            paused.add(key);
+            String reason = error instanceof JSONException ? "回执格式异常，请核对后端版本" : error.getMessage();
+            listener.showMessage(reason + "。已保留原提交，暂停自动重试");
+            return;
+        }
         listener.showMessage("结果待确认，已保留原提交。恢复连接后将自动核对");
         main.removeCallbacks(retry);
         main.postDelayed(retry, 10000);

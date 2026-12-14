@@ -25,6 +25,9 @@ android {
     }
     
     defaultConfig {
+        def updateKey = (System.getenv('UPDATE_PUBLIC_KEY') ?: '').trim()
+        if (!(updateKey ==~ /[A-Za-z0-9+\/=]*/)) throw new GradleException('UPDATE_PUBLIC_KEY must be Base64 SPKI')
+        buildConfigField 'String', 'UPDATE_PUBLIC_KEY', '"' + updateKey + '"'
         applicationId "com.pda.hcw"
         minSdk 28
         targetSdk 34
@@ -35,6 +38,8 @@ android {
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
+
+    buildFeatures { buildConfig true }
 
     signingConfigs {
         release {

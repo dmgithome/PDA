@@ -170,6 +170,11 @@ public class ConsumableCheckoutNewActivity extends BaseActivity {
                     applyCheckoutReceipt(slot, body, display, receipt);
                 }
                 @Override public void showMessage(String message) { showInfo(message); }
+                @Override public void onArchived(String slot) {
+                    if (outstandingGroups.remove(slot) && outstandingGroups.isEmpty()) {
+                        applyUiState(CheckoutUiState.NEW_CHECKOUT);
+                    }
+                }
             });
             // 历史列表按当前登录用户ID过滤，避免重名
             try {

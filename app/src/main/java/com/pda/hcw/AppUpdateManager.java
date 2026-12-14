@@ -45,7 +45,7 @@ import okhttp3.ResponseBody;
  * 更新源约定：<apiBaseUrl>/updates/pda/latest.json
  * 特点：
  * - 复用 NetworkConfig 内网地址，无需额外配置；
- * - 下载到应用专属目录（getExternalFilesDir），Android 10~15 无需存储权限；
+ * - 下载到应用专属目录（getFilesDir），Android 10~15 无需存储权限；
  * - 强制 SHA-256 校验，通过 FileProvider 唤起系统安装器并支持未知来源权限自动续装。
  */
 public class AppUpdateManager {
@@ -81,7 +81,7 @@ public class AppUpdateManager {
         public final String notes;
         public final String publishedAt;
 
-        public UpdateManifest(
+        private UpdateManifest(
                 String app,
                 long versionCode,
                 String versionName,
@@ -169,11 +169,7 @@ public class AppUpdateManager {
     }
 
     private String buildApkUrl(String file) {
-        if (file.startsWith("http://") || file.startsWith("https://")) {
-            return file;
-        }
-        String cleanFile = file.startsWith("/") ? file.substring(1) : file;
-        return NetworkConfig.getInstance(appContext).getFullApiUrl(UPDATE_BASE_PATH + "/" + cleanFile);
+        return NetworkConfig.getInstance(appContext).getFullApiUrl(UPDATE_BASE_PATH + "/" + file);
     }
 
     /**
@@ -461,20 +457,14 @@ public class AppUpdateManager {
             if (body == null) {
                 throw new IllegalStateException("更新清单为空");
             }
-            JSONObject obj = new JSONObject(body.string());
-            long versionCode = obj.optLong("versionCode", 0L);
-            String versionName = obj.optString("versionName", "").trim();
-            String file = obj.optString("file", "").trim();
-            if (versionCode <= 0L || TextUtils.isEmpty(file)) {
-                throw new IllegalStateException("latest.json 缺少有效的 versionCode 或 file 字段");
-            }
+            JSONObject obj = UpdateVerifier.verifyManifest(body.string());
             return new UpdateManifest(
-                    obj.optString("app", "pda"),
-                    versionCode,
-                    TextUtils.isEmpty(versionName) ? String.valueOf(versionCode) : versionName,
-                    file,
-                    obj.optString("sha256", "").trim().toLowerCase(Locale.US),
-                    obj.optLong("size", -1L),
+                    obj.getString("app"),
+                    obj.getLong("versionCode"),
+                    obj.getString("versionName"),
+                    obj.getString("file"),
+                    obj.getString("sha256"),
+                    obj.getLong("size"),
                     obj.optBoolean("force", false),
                     obj.optString("notes", ""),
                     obj.optString("publishedAt", "")
@@ -492,12 +482,13 @@ public class AppUpdateManager {
         File tmpFile = new File(updatesDir, "pda-" + manifest.versionCode + ".apk.tmp");
         File targetFile = new File(updatesDir, "pda-" + manifest.versionCode + ".apk");
 
-        if (targetFile.exists() && !TextUtils.isEmpty(manifest.sha256)) {
+        if (targetFile.isFile() && targetFile.length() == manifest.size) {
             if (manifest.sha256.equalsIgnoreCase(computeSha256(targetFile))) {
                 if (callback != null) {
                     long len = targetFile.length();
                     post(() -> callback.onProgress(100, len, len));
                 }
+                UpdateVerifier.verifyApk(appContext, targetFile, manifest);
                 return targetFile;
             }
             //noinspection ResultOfMethodCallIgnored
@@ -519,7 +510,7 @@ public class AppUpdateManager {
             if (body == null) {
                 throw new IllegalStateException("下载响应体为空");
             }
-            long totalBytes = body.contentLength() > 0 ? body.contentLength() : manifest.size;
+            long totalBytes = manifest.size;
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             long downloaded = 0L;
             int lastPercent = -1;
@@ -529,6 +520,7 @@ public class AppUpdateManager {
                 byte[] buffer = new byte[16 * 1024];
                 int read;
                 while ((read = in.read(buffer)) != -1) {
+                    if (downloaded + read > manifest.size) throw new SecurityException("安装包超出清单大小");
                     out.write(buffer, 0, read);
                     digest.update(buffer, 0, read);
                     downloaded += read;
@@ -547,7 +539,7 @@ public class AppUpdateManager {
             }
 
             String actualSha256 = toHex(digest.digest());
-            if (!TextUtils.isEmpty(manifest.sha256) && !manifest.sha256.equalsIgnoreCase(actualSha256)) {
+            if (downloaded != manifest.size || !manifest.sha256.equals(actualSha256)) {
                 //noinspection ResultOfMethodCallIgnored
                 tmpFile.delete();
                 throw new IllegalStateException("APK SHA-256 校验失败，已丢弃损坏文件");
@@ -571,19 +563,14 @@ public class AppUpdateManager {
             if (!tmpFile.renameTo(targetFile)) {
                 throw new IllegalStateException("无法保存更新安装包");
             }
+            UpdateVerifier.verifyApk(appContext, targetFile, manifest);
             return targetFile;
         }
     }
 
     private File getUpdatesDir() {
-        File dir = appContext.getExternalFilesDir("updates");
-        if (dir == null) {
-            dir = new File(appContext.getFilesDir(), "updates");
-        }
-        if (!dir.exists()) {
-            //noinspection ResultOfMethodCallIgnored
-            dir.mkdirs();
-        }
+        File dir = new File(appContext.getFilesDir(), "updates");
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IllegalStateException("无法创建应用私有更新目录");
         return dir;
     }
 

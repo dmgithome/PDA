@@ -263,11 +263,23 @@ public class ConsumableApiService {
      * @param data 请求数据
      * @return 响应数据
      */
+    // 旧服务端也会执行普通 POST，却无法识别 request_id。只向明确支持回执的路由写入。
+    String submitWithReceipt(String endpoint, JSONObject body) throws Exception {
+        android.net.Uri uri = android.net.Uri.parse(endpoint);
+        if (!"v2".equals(uri.getLastPathSegment())) uri = uri.buildUpon().appendPath("v2").build();
+        return sendHttpRequest(uri.toString(), "POST", body.toString(), true);
+    }
+
     String sendHttpRequest(String url, String method, String data) throws Exception {
+        return sendHttpRequest(url, method, data, false);
+    }
+
+    private String sendHttpRequest(String url, String method, String data, boolean receiptRequired) throws Exception {
         HttpURLConnection connection = null;
         try {
             URL requestUrl = new URL(url);
             connection = (HttpURLConnection) requestUrl.openConnection();
+            if (receiptRequired) connection.setInstanceFollowRedirects(false);
             connection.setRequestMethod(method);
             connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
             connection.setRequestProperty("Accept", "application/json");
@@ -301,6 +313,9 @@ public class ConsumableApiService {
 
             // 获取响应
             int responseCode = connection.getResponseCode();
+            if (receiptRequired && (responseCode == 404 || responseCode == 405 || responseCode / 100 == 3)) {
+                throw new java.net.ProtocolException("服务器不支持 v2 回执，请升级后端或检查接口地址");
+            }
             // 将所有2xx都视为成功
             if ((responseCode / 100) == 2) {
                 try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream()))) {
@@ -770,7 +785,7 @@ public class ConsumableApiService {
                 body.put("userName", currentUser.getUsername());
 
                 Log.d(TAG, "submitInventoryScanBatch(POST): " + url + ", body=" + body);
-                String response = sendHttpRequest(url, "POST", body.toString());
+                String response = submitWithReceipt(url, body);
 
                 InventoryTaskSummary summary = parseScanReceipt(response, taskId, arr);
                 mainHandler.post(() -> callback.onSuccess(summary));
