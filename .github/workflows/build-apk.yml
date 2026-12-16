@@ -108,6 +108,7 @@ jobs:
 
       - name: Build APK(s)
         env:
+          HCW_INITIAL_API_URL: ${{ secrets.HCW_INITIAL_API_URL }}
           APP_VERSION_NAME: ${{ steps.ver.outputs.version_name }}
           APP_VERSION_CODE: ${{ steps.ver.outputs.version_code }}
           RELEASE_STORE_FILE: ${{ steps.sign.outputs.keystore_path }}
@@ -124,6 +125,7 @@ jobs:
             ./gradlew assembleRelease --no-daemon
           fi
           if [ "$BUILD_TYPE" = "debug" ] || [ "$BUILD_TYPE" = "both" ]; then
+            unset HCW_INITIAL_API_URL
             ./gradlew assembleDebug --no-daemon
           fi
 
