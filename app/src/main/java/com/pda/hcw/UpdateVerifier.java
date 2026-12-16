@@ -35,6 +35,9 @@ final class UpdateVerifier {
                 || !manifest.getString("file").matches("[A-Za-z0-9][A-Za-z0-9._+-]*[.]apk")
                 || !manifest.getString("sha256").matches("[a-f0-9]{64}")
                 || manifest.getLong("size") <= 0 || manifest.getLong("versionCode") <= 0
+                || !(manifest.get("versionName") instanceof String)
+                || (manifest.has("notes") && !(manifest.get("notes") instanceof String))
+                || (manifest.has("publishedAt") && !(manifest.get("publishedAt") instanceof String))
                 || manifest.getString("versionName").trim().isEmpty()) {
             throw new SecurityException("更新清单内容无效");
         }

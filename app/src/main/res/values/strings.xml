@@ -221,7 +221,7 @@
     <string name="menu_api_settings">API设置</string>
     
     <!-- 版本信息 -->
-    <string name="version_info">版本 1.0.0</string>
+    <string name="version_info">版本信息</string>
     <string name="build_info">Build 2024</string>
     <string name="copyright_info">© 2024 智慧耗材屋</string>
     

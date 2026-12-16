@@ -1,0 +1,3 @@
+<resources>
+    <string name="installed_release_notes">登录页、首页与设置中可查看版本和更新说明。\n有新版本时显示标识，下载和安装分别确认。\n有未确认的补传单据时暂停安装，保留原有配置。</string>
+</resources>

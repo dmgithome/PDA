@@ -32,7 +32,15 @@ final class SubmissionQueue implements DefaultLifecycleObserver {
 
     private static final ExecutorService NETWORK = Executors.newFixedThreadPool(3);
     private final Handler main = new Handler(Looper.getMainLooper());
+    private static final String JOURNAL = "stock_submissions_v1";
     private final SharedPreferences journal;
+
+    static boolean hasUnconfirmed(Context context) {
+        for (String key : context.getSharedPreferences(JOURNAL, Context.MODE_PRIVATE).getAll().keySet()) {
+            if (!key.startsWith("archived/")) return true;
+        }
+        return false;
+    }
     private final Context context;
     private final BaseActivity activity;
     private final ApiEndpoint endpoint;
@@ -51,7 +59,7 @@ final class SubmissionQueue implements DefaultLifecycleObserver {
         this.endpoint = endpoint;
         this.mode = mode;
         this.listener = listener;
-        journal = context.getSharedPreferences("stock_submissions_v1", Context.MODE_PRIVATE);
+        journal = context.getSharedPreferences(JOURNAL, Context.MODE_PRIVATE);
         activity.getLifecycle().addObserver(this);
     }
 

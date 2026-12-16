@@ -30,6 +30,23 @@ import java.util.function.BooleanSupplier;
 
 @RunWith(AndroidJUnit4.class)
 public class StockWorkflowTest {
+    @Test
+    public void pendingUsesUnitsAndReportsConsumedWithoutInbound() throws Exception {
+        InboundOrder o = new InboundOrder();
+        JSONObject old = new JSONObject().put("number", 11).put("shelfedNumber", 3);
+        o.readQuantities(old);
+        assertEquals(8, o.remainingUnits());
+        assertEquals("0/8/11", o.progressText());
+        o.readQuantities(old.put("consumedWithoutInboundNumber", 1).put("pendingNumber", 6));
+        InboundOrderDetail detail = new InboundOrderDetail();
+        detail.quantity = 6;
+        o.detailByRfid.put("six", detail);
+        o.matchedInSession = o.matchedUnits(Collections.singleton("six"));
+        assertEquals("6/6/11   未入库已消耗 1 件", o.progressText());
+        assertEquals(3, o.accepted);
+        o.readQuantities(old.put("pendingNumber", 0));
+        assertEquals(0, o.remainingUnits());
+    }
     private static final String A = "100000000000000001", B = "100000000000000002";
     private final Context ctx = InstrumentationRegistry.getInstrumentation().getTargetContext();
     private ServerSocket http;

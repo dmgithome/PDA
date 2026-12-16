@@ -83,6 +83,8 @@
                     android:textColor="@color/text_secondary"
                     android:layout_marginTop="4dp"/>
 
+                <include layout="@layout/app_update_entry" />
+
             </LinearLayout>
 
             <!-- 登录卡片 -->

@@ -27,6 +27,7 @@ public class MyApplication extends Application implements Application.ActivityLi
     public void onCreate() {
         super.onCreate();
         instance = this;
+        if (!BuildConfig.INITIAL_API_URL.isEmpty()) NetworkConfig.getInstance(this);
 
         // 不再初始化 Toast；统一使用 Snackbar + 页面横幅
         

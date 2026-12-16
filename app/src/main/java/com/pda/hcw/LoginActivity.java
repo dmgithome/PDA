@@ -86,6 +86,7 @@ public class LoginActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_login_new);
+        UpdatePanel.bind(this, this, findViewById(R.id.app_update_entry));
         
         // 初始化管理器
         sessionManager = SessionManager.getInstance(this);

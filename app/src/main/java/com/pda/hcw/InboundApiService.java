@@ -89,8 +89,7 @@ public class InboundApiService {
                         if (o == null) continue;
                         InboundOrder io = new InboundOrder();
                         io.code = o.optString("orderNo", "");
-                        io.total = o.optInt("number", 0);
-                        io.accepted = o.optInt("shelfedNumber", 0);
+                        io.readQuantities(o);
                         io.rpNameTo = o.optString("rpNameTo", null);  // SPD仓库名称
 
                         // 提取未上架的RFID集合（按库存盘点归一化规则归一化），并收集明细
@@ -107,6 +106,7 @@ public class InboundApiService {
                                 for (int k = 0; k < level2.length(); k++) {
                                     JSONObject item = level2.optJSONObject(k);
                                     if (item == null) continue;
+                                    if (item.optBoolean("requiresReview", false)) continue;
                                     boolean isShelfed = item.optBoolean("isShelfed", false);
                                     String rfid = item.optString("rfid", null);
                                     if (rfid == null || rfid.trim().isEmpty()) continue;
@@ -325,6 +325,37 @@ class InboundOrder {
     public long docTime;
     public int total;
     public int accepted;
+    public int consumedWithoutInbound;
+    public int pending = -1;
+    public int reviewCount;
+
+    void readQuantities(JSONObject row) {
+        total = Math.max(0, row.optInt("number", 0));
+        accepted = Math.max(0, row.optInt("shelfedNumber", 0));
+        consumedWithoutInbound = Math.max(0, row.optInt("consumedWithoutInboundNumber", 0));
+        pending = row.optInt("pendingNumber", -1);
+        reviewCount = Math.max(0, row.optInt("reviewCount", 0));
+    }
+
+    int remainingUnits() {
+        return pending >= 0 ? pending : Math.max(0, total - accepted - consumedWithoutInbound);
+    }
+
+    int matchedUnits(java.util.Set<String> labels) {
+        int count = 0;
+        if (labels != null) for (String label : labels) {
+            InboundOrderDetail detail = detailByRfid.get(label);
+            count += detail == null ? 1 : Math.max(1, detail.quantity);
+        }
+        return count;
+    }
+
+    String progressText() {
+        String value = Math.max(0, matchedInSession) + "/" + remainingUnits() + "/" + total;
+        if (consumedWithoutInbound > 0) value += "   未入库已消耗 " + consumedWithoutInbound + " 件";
+        if (reviewCount > 0) value += "   待核对 " + reviewCount + " 个标签";
+        return value;
+    }
     // 当前PDA会话内已匹配的RFID数量（仅用于UI展示，不参与后端统计）
     public int matchedInSession;
     // SPD仓库名称（如：手术室、麻醉等）

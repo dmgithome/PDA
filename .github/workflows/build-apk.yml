@@ -9,11 +9,11 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: '版本号 versionName（留空默认 1.0.<run_number> 或 tag）'
+        description: '版本号 versionName（留空默认 1.0.<版本码减100> 或 tag）'
         required: false
         default: ''
       version_code:
-        description: '递增整数 versionCode（留空默认 100 + run_number）'
+        description: '递增整数 versionCode（留空默认 105 + run_number）'
         required: false
         default: ''
       build_type:
@@ -25,11 +25,6 @@ on:
           - release
           - debug
           - both
-      force_update:
-        description: '是否标记为强制更新'
-        type: boolean
-        required: false
-        default: false
       notes:
         description: '更新说明（写入 latest.json）'
         required: false
@@ -74,22 +69,21 @@ jobs:
           INPUT_CODE: ${{ github.event.inputs.version_code }}
         shell: bash
         run: |
+          if [ -n "$INPUT_CODE" ]; then
+            VER_CODE="$INPUT_CODE"
+          else
+            VER_CODE=$((105 + GITHUB_RUN_NUMBER))
+          fi
+          [[ "$VER_CODE" =~ ^[1-9][0-9]{0,9}$ ]] && (( VER_CODE <= 2100000000 )) || exit 1
+
           if [ -n "$INPUT_NAME" ]; then
             VER_NAME="$INPUT_NAME"
           elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER_NAME="${GITHUB_REF#refs/tags/v}"
           else
-            VER_NAME="1.0.${GITHUB_RUN_NUMBER}"
+            VER_NAME="1.0.$((VER_CODE > 100 ? VER_CODE - 100 : VER_CODE))"
           fi
-
-          if [ -n "$INPUT_CODE" ]; then
-            VER_CODE="$INPUT_CODE"
-          else
-            VER_CODE=$((100 + GITHUB_RUN_NUMBER))
-          fi
-
           [[ "$VER_NAME" =~ ^[0-9]+([.][0-9]+)*$ ]] || { echo "版本名应为数字和点"; exit 1; }
-          [[ "$VER_CODE" =~ ^[1-9][0-9]{0,9}$ ]] && (( VER_CODE <= 2100000000 )) || exit 1
           echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VER_CODE}" >> "$GITHUB_OUTPUT"
 
@@ -138,7 +132,6 @@ jobs:
         env:
           VER_NAME: ${{ steps.ver.outputs.version_name }}
           VER_CODE: ${{ steps.ver.outputs.version_code }}
-          FORCE_UPDATE: ${{ github.event.inputs.force_update || 'false' }}
           NOTES: ${{ github.event.inputs.notes || github.event.head_commit.message }}
         run: |
           mkdir -p release-out
@@ -164,7 +157,7 @@ jobs:
               "file": apk_name,
               "sha256": sha256,
               "size": len(data),
-              "force": os.environ.get("FORCE_UPDATE", "false").lower() == "true",
+              "force": False,
               "notes": os.environ.get("NOTES", "").strip(),
               "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
           }

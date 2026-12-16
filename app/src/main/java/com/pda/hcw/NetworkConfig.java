@@ -31,6 +31,12 @@ public class NetworkConfig {
     private NetworkConfig(Context context) {
         this.context = context;
         this.prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        // Only provision a new store. Never replace an operator's address or endpoint overrides.
+        if (!BuildConfig.INITIAL_API_URL.isEmpty() && !prefs.contains("initial_api_checked")) {
+            SharedPreferences.Editor initial = prefs.edit().putBoolean("initial_api_checked", true);
+            if (!prefs.contains(KEY_API_BASE_URL)) initial.putString(KEY_API_BASE_URL, BuildConfig.INITIAL_API_URL);
+            initial.apply();
+        }
     }
     
     /**

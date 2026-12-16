@@ -89,9 +89,7 @@ public class MainActivity extends AppCompatActivity {
             // 设置会话监听器
             setupSessionListener();
 
-            // 启动后延迟静默检查一次内网更新（无新版本或离线不打扰）
-            AppUpdateManager.getInstance(this).checkOnceOnStartup(this);
-            
+            UpdatePanel.bind(this, this, findViewById(R.id.app_update_entry));
             Log.d(TAG, "onCreate completed successfully");
         } catch (Exception e) {
             Log.e(TAG, "Error in onCreate", e);
@@ -633,7 +631,6 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        AppUpdateManager.getInstance(this).resumePendingInstallIfPermitted(this);
         if (sessionManager != null) {
             sessionManager.updateActivity();
         }

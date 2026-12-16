@@ -805,7 +805,7 @@
                         android:id="@+id/app_version_text"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="当前版本: v1.0"
+                        android:text="当前版本"
                         android:textSize="15sp"
                         android:textColor="@color/text_primary"
                         android:layout_marginBottom="6dp"/>
@@ -814,7 +814,7 @@
                         android:id="@+id/update_status_text"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="点击下方按钮从内网服务器检查新版本"
+                        android:text="查看版本、更新说明和下载状态"
                         android:textSize="12sp"
                         android:textColor="@color/text_tertiary"
                         android:layout_marginBottom="16dp"/>
@@ -823,7 +823,7 @@
                         android:id="@+id/check_update_button"
                         android:layout_width="match_parent"
                         android:layout_height="48dp"
-                        android:text="检查内网更新"
+                        android:text="版本与更新"
                         android:textSize="14sp"
                         app:cornerRadius="8dp"
                         app:backgroundTint="@color/button_secondary"

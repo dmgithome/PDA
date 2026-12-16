@@ -304,7 +304,7 @@ public class InboundAcceptanceActivity extends BaseActivity {
             for (InboundOrder o : data) {
                 if (o == null) continue;
                 applySessionDelta(o);
-                if (o.accepted >= o.total && o.matchedInSession == 0) continue;
+                if (o.remainingUnits() == 0 && o.matchedInSession == 0) continue;
                 present.add(o.code);
                 filtered.add(o);
             }
@@ -319,7 +319,7 @@ public class InboundAcceptanceActivity extends BaseActivity {
     private void applySessionDelta(InboundOrder order) {
         if (order == null || TextUtils.isEmpty(order.code)) return;
         Set<String> sessionDelta = deltaByOrder.get(order.code);
-        int count = (sessionDelta == null ? 0 : sessionDelta.size());
+        int count = order.matchedUnits(sessionDelta);
         // 仅记录本次会话内匹配数量，不再修改 accepted（accepted 由后端聚合）
         order.matchedInSession = count;
     }
@@ -864,7 +864,7 @@ public class InboundAcceptanceActivity extends BaseActivity {
         Set<String> set = deltaByOrder.computeIfAbsent(order.code, k -> new HashSet<>());
         if (!set.add(rfid)) return;
         // 更新本次会话内匹配数量，accepted 保持为后端返回的已上架数量
-        order.matchedInSession = set.size();
+        order.matchedInSession = order.matchedUnits(set);
         adapter.notifyDataSetChanged();
     }
 
@@ -1264,12 +1264,8 @@ public class InboundAcceptanceActivity extends BaseActivity {
                 h.time.setText("");
                 h.time.setVisibility(View.GONE);
             }
-            int total = Math.max(0, o.total);
-            int completed = Math.max(0, o.accepted);
-            int pending = Math.max(0, total - completed);
-            int matched = Math.max(0, o.matchedInSession);
-            // A/B/C = 已匹配 / 待上架 / 总数
-            h.progress.setText(matched + "/" + pending + "/" + total);
+            // 已匹配件数 / 实际待上架件数 / 原单总件数，核销量单列。
+            h.progress.setText(o.progressText());
             h.acceptBtn.setOnClickListener(v -> { if (listener != null) listener.onAccept(o); });
             h.clearBtn.setOnClickListener(v -> { if (listener != null) listener.onClearDelta(o); });
             h.itemView.setOnClickListener(v -> { if (listener != null) listener.onShowRfid(o); });
@@ -1297,6 +1293,9 @@ public class InboundAcceptanceActivity extends BaseActivity {
             if (oldItem == null || newItem == null) return oldItem == newItem;
             if (oldItem.accepted != newItem.accepted) return false;
             if (oldItem.total != newItem.total) return false;
+            if (oldItem.remainingUnits() != newItem.remainingUnits()
+                    || oldItem.consumedWithoutInbound != newItem.consumedWithoutInbound
+                    || oldItem.reviewCount != newItem.reviewCount) return false;
             if (oldItem.docTime != newItem.docTime) return false;
             return TextUtils.equals(oldItem.code, newItem.code);
         }

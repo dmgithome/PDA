@@ -314,20 +314,8 @@ public class SettingsActivity extends BaseActivity {
         
         // 加载网络配置
         loadNetworkSettings();
-        // 展示当前应用版本与内网更新地址
-        AppUpdateManager updateMgr = AppUpdateManager.getInstance(this);
-        if (appVersionText != null) {
-            appVersionText.setText("当前版本: v" + updateMgr.getCurrentVersionName()
-                    + " (code " + updateMgr.getCurrentVersionCode() + ")");
-        }
-        if (updateStatusText != null) {
-            String manifestUrl = updateMgr.getManifestUrl();
-            updateStatusText.setText(manifestUrl != null
-                    ? "更新源: " + manifestUrl
-                    : "未配置有效 API 服务器地址");
-        }
     }
-    
+
     private void loadNetworkSettings() {
         try {
             // 加载API服务器地址
@@ -376,13 +364,14 @@ public class SettingsActivity extends BaseActivity {
                 clearRecordsButton.setOnClickListener(v -> confirmAndClearAllRecords());
             }
 
-            // 检查内网更新按钮
-            if (checkUpdateButton != null) {
-                checkUpdateButton.setOnClickListener(v -> {
-                    AppUpdateManager.getInstance(this).checkAndPrompt(this, false, updateStatusText);
-                });
-            }
-            
+            AppUpdateManager manager = AppUpdateManager.getInstance(this);
+            manager.startPeriodicCheck();
+            manager.status().observe(this, state -> {
+                appVersionText.setText(UpdatePanel.label(this, state));
+                updateStatusText.setText(state.message.isEmpty() ? "查看更新说明，选择下载或稍后处理" : state.message);
+            });
+            checkUpdateButton.setOnClickListener(v -> UpdatePanel.show(this));
+
             Log.d(TAG, "事件监听器设置成功");
         } catch (Exception e) {
             Log.e(TAG, "事件监听器设置失败", e);
@@ -793,12 +782,6 @@ public class SettingsActivity extends BaseActivity {
      * @param timeoutMs 超时时间（毫秒）
      * @return 显示文本
      */
-    @Override
-    protected void onResume() {
-        super.onResume();
-        AppUpdateManager.getInstance(this).resumePendingInstallIfPermitted(this);
-    }
-
     public static String getTimeoutDisplayText(long timeoutMs) {
         if (timeoutMs == -1) {
             return "永不超时";
