@@ -170,6 +170,17 @@ final class SubmissionQueue implements DefaultLifecycleObserver {
                 .show();
     }
 
+    private static final class ServerStatusException extends Exception {
+        final int status;
+        final boolean pauseRetry;
+
+        ServerStatusException(int status, String message, boolean pauseRetry) {
+            super(message);
+            this.status = status;
+            this.pauseRetry = pauseRetry;
+        }
+    }
+
     private void dispatch(String key) {
         if (!visible || !sending.add(key)) return;
         String saved = journal.getString(key, null);
@@ -216,7 +227,15 @@ final class SubmissionQueue implements DefaultLifecycleObserver {
                                         && status != 408
                                         && status != 429;
                         if (status != 200 && status != 207 && !businessError) {
-                            throw new IllegalStateException("尚未收到最终业务回执");
+                            String serverMessage = receipt.optString("message", "").trim();
+                            if (serverMessage.isEmpty()) {
+                                serverMessage = receipt.optString("msg", "").trim();
+                            }
+                            if (serverMessage.isEmpty()) {
+                                serverMessage = "服务器返回状态 " + status + "，尚未收到最终业务回执";
+                            }
+                            boolean pause = (status == 401 || status == 403);
+                            throw new ServerStatusException(status, serverMessage, pause);
                         }
                         main.post(
                                 () -> {
@@ -257,7 +276,42 @@ final class SubmissionQueue implements DefaultLifecycleObserver {
             listener.showMessage(reason + "。已保留原提交，暂停自动重试");
             return;
         }
-        listener.showMessage("结果待确认，已保留原提交。恢复连接后将自动核对");
+        if (error instanceof ServerStatusException) {
+            ServerStatusException serverError = (ServerStatusException) error;
+            String detail = serverError.getMessage();
+            if (serverError.pauseRetry) {
+                paused.add(key);
+                listener.showMessage(detail + "（已保留原提交，请检查登录/权限后重试）");
+                return;
+            }
+            listener.showMessage(detail + "（已保留原提交，将自动核对）");
+            main.removeCallbacks(retry);
+            main.postDelayed(retry, 10000);
+            return;
+        }
+        if (error instanceof java.net.SocketTimeoutException) {
+            listener.showMessage("请求超时，结果待确认，已保留原提交，将自动核对");
+            main.removeCallbacks(retry);
+            main.postDelayed(retry, 10000);
+            return;
+        }
+        if (error instanceof java.io.IOException) {
+            listener.showMessage("网络连接异常，结果待确认，已保留原提交。恢复连接后将自动核对");
+            main.removeCallbacks(retry);
+            main.postDelayed(retry, 10000);
+            return;
+        }
+        String detail = error != null && error.getMessage() != null ? error.getMessage().trim() : "";
+        if (detail.contains("(HTTP 401)") || detail.contains("(HTTP 403)")) {
+            paused.add(key);
+            listener.showMessage(detail + "（已保留原提交，请检查登录/权限后重试）");
+            return;
+        }
+        if (!detail.isEmpty()) {
+            listener.showMessage(detail + "（已保留原提交，将自动核对）");
+        } else {
+            listener.showMessage("提交未确认，已保留原提交，将自动核对");
+        }
         main.removeCallbacks(retry);
         main.postDelayed(retry, 10000);
     }
