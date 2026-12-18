@@ -659,7 +659,7 @@ public class ConsumableCheckoutNewActivity extends BaseActivity {
      * 检查条码是否已添加到明细
      */
     private boolean isBarcodeAlreadyAdded(String barcode) {
-        boolean isAlreadyAdded = addedBarcodes.contains(barcode);
+        boolean isAlreadyAdded = addedBarcodes.contains(barcode) || selectedItemsByRfid.containsKey(barcode);
         Log.d(TAG, "=== BARCODE_CACHE_CHECK ===");
         Log.d(TAG, "Checking barcode: " + barcode);
         Log.d(TAG, "Current cache size: " + addedBarcodes.size());
@@ -949,8 +949,13 @@ public class ConsumableCheckoutNewActivity extends BaseActivity {
             // 2. 执行查找
             ConsumableItem foundItem = findConsumableInResponse(response, barcode);
             
-            // 3. 如果找到，显示弹窗
+            // 3. 如果找到，先按 RFID 判重，避免并发连扫弹出重复确认框
             if (foundItem != null) {
+                String foundRfid = foundItem.getRfid();
+                if (foundRfid != null && !foundRfid.isEmpty() && selectedItemsByRfid.containsKey(foundRfid)) {
+                    showErrorOptimized("该条码已添加到明细中");
+                    return;
+                }
                 Log.d(TAG, "Found consumable item: " + foundItem.getCommonName() + ", barcode: " + foundItem.getBarcode());
                 showConsumableInfoDialog(foundItem, barcode);
             } else {
@@ -1116,28 +1121,30 @@ public class ConsumableCheckoutNewActivity extends BaseActivity {
                 dismissDialogEnhanced();
             });
             dialogView.findViewById(R.id.dialog_add_button).setOnClickListener(v -> {
+                v.setEnabled(false);
                 Log.d(TAG, "Add button clicked");
-                // 添加耗材到明细
-                addConsumableItem(item);
-                // 缓存API返回的实际条码防止重复调用，而不是用户输入的条码
-                Log.d(TAG, "Caching API returned barcode: " + item.barcode + " instead of input barcode: " + barcode);
-                addBarcodeToCache(item.barcode);
-                Log.d(TAG, "API returned barcode cached on add button click: " + item.barcode);
-
-                // 缓存用于提交的完整记录（以RFID为唯一键）
-                try {
-                    if (item != null) {
-                        if (item.getRfid() == null || item.getRfid().isEmpty()) {
-                            // 按业务约定，缺少RFID即为异常数据，不做兜底
-                            Log.w(TAG, "Skip caching item without RFID. productCode=" + item.getProductCode());
-                        } else {
-                            selectedItemsByRfid.put(item.getRfid(), item);
-                            Log.d(TAG, "Cached item for submit by RFID: id=" + item.getId() + ", rfid=" + item.getRfid() + ", barcode=" + item.getBarcode());
-                        }
-                    }
-                } catch (Exception cacheEx) {
-                    Log.w(TAG, "Cache item failed", cacheEx);
+                String rfid = item.getRfid();
+                if (rfid == null || rfid.trim().isEmpty()) {
+                    showErrorOptimized("耗材缺少RFID，无法添加");
+                    dismissDialogEnhanced();
+                    return;
                 }
+                if (selectedItemsByRfid.containsKey(rfid)) {
+                    showErrorOptimized("该条码已添加到明细中");
+                    dismissDialogEnhanced();
+                    return;
+                }
+                // 先登记 RFID 唯一索引，再添加到分组明细，防止连点/连扫重复入组
+                selectedItemsByRfid.put(rfid, item);
+                addConsumableItem(item);
+                addBarcodeToCache(rfid);
+                if (item.barcode != null && !item.barcode.isEmpty()) {
+                    addBarcodeToCache(item.barcode);
+                }
+                if (barcode != null && !barcode.isEmpty()) {
+                    addBarcodeToCache(barcode);
+                }
+                Log.d(TAG, "Cached item for submit by RFID: id=" + item.getId() + ", rfid=" + rfid + ", barcode=" + item.getBarcode());
 
                 dismissDialogEnhanced();
             });
@@ -1247,12 +1254,16 @@ public class ConsumableCheckoutNewActivity extends BaseActivity {
             
             // 检查是否已存在相同商品编号的分组
             if (productCodeGroups.containsKey(productCode)) {
-                // 累加数量
                 ConsumableGroupItem groupItem = productCodeGroups.get(productCode);
+                // 以RFID收集唯一件，严禁同一RFID重复累加
+                String rfid = item.getRfid();
+                if (rfid != null && !rfid.isEmpty() && groupItem.rfids.contains(rfid)) {
+                    Log.w(TAG, "Skip duplicate RFID in group: productCode=" + productCode + ", rfid=" + rfid);
+                    return;
+                }
                 groupItem.quantity++;
-                // 以RFID收集唯一件
-                if (item.getRfid() != null && !item.getRfid().isEmpty()) {
-                    groupItem.rfids.add(item.getRfid());
+                if (rfid != null && !rfid.isEmpty()) {
+                    groupItem.rfids.add(rfid);
                 }
                 
                 // 更新列表显示
@@ -1302,6 +1313,9 @@ public class ConsumableCheckoutNewActivity extends BaseActivity {
                 int removedCount = 0;
                 for (String rfid : groupItem.rfids) {
                     ConsumableItem cached = selectedItemsByRfid.get(rfid);
+                    if (addedBarcodes.remove(rfid)) {
+                        removedCount++;
+                    }
                     if (cached != null && cached.getBarcode() != null) {
                         boolean removed = addedBarcodes.remove(cached.getBarcode());
                         Log.d(TAG, "Barcode remove result - barcode: " + cached.getBarcode() + ", removed: " + removed);
@@ -1604,8 +1618,13 @@ public class ConsumableCheckoutNewActivity extends BaseActivity {
             // 使用缓存数据构造提交明细（以RFID为唯一键）
             List<ConsumableItem> takeItems = new ArrayList<>();
             List<ConsumableItem> returnItems = new ArrayList<>();
+            java.util.Set<String> seenRfids = new java.util.HashSet<>();
             for (ConsumableGroupItem groupItem : consumableGroupList) {
                 for (String rfid : groupItem.rfids) {
+                    if (!seenRfids.add(rfid)) {
+                        Log.w(TAG, "Duplicate RFID ignored before submit: " + rfid);
+                        continue;
+                    }
                     ConsumableItem full = selectedItemsByRfid.get(rfid);
                     if (full == null || full.getRfid() == null || full.getRfid().isEmpty()) {
                         showError("数据不完整，建议重新扫码: " + rfid);
